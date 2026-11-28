@@ -2,6 +2,8 @@
 
 Train a compact conditional pixel-space U-Net on handwriting photos paired with clean images rendered from their transcripts. The U-Net predicts Gaussian noise added to the target. During generation it sees only the source image and the evolving output raster. DDIM sampling produces the clean image, which is placed losslessly in an image-only PDF. The OCR reader runs separately on the rasterized PDF for evaluation. Its predictions are never fed to the generator or used for training.
 
+For the five-arm children/KHATT study, checkpoint selection, and validation-based early stopping, see [Palette experiments](PALETTE_EXPERIMENTS.md).
+
 ## Set up
 
 ```powershell

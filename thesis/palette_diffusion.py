@@ -66,12 +66,16 @@ class Diffusion(nn.Module):
         betas = (1 - curve[1:] / curve[:-1]).clamp(max=.999)
         self.register_buffer("alpha", (1 - betas).cumprod(0).float())
 
-    def loss(self, model, source, target):
+    def loss(self, model, source, target, *, ink_weight=0):
         timestep = torch.randint(len(self.alpha), (len(source),), device=source.device)
         alpha = self.alpha[timestep, None, None, None]
         noise = torch.randn_like(target)
         noisy = alpha.sqrt() * target + (1 - alpha).sqrt() * noise
-        return F.mse_loss(model(noisy, source, timestep), noise)
+        prediction = model(noisy, source, timestep)
+        if ink_weight:
+            weights = 1 + ink_weight * ((1 - target) / 2)
+            return ((prediction - noise).square() * weights).sum() / weights.sum()
+        return F.mse_loss(prediction, noise)
 
     @torch.inference_mode()
     def sample(self, model, source, steps, generator):

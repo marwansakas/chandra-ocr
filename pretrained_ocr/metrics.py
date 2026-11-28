@@ -37,7 +37,7 @@ def edit_distance(reference, prediction):
 
 def edit_operations(reference, prediction):
     """Return Levenshtein substitutions, deletions and insertions."""
-    previous = [(index, 0, index, 0) for index in range(len(prediction) + 1)]
+    previous = [(index, 0, 0, index) for index in range(len(prediction) + 1)]
     for row, reference_item in enumerate(reference, 1):
         current = [(row, 0, row, 0)]
         for column, prediction_item in enumerate(prediction, 1):

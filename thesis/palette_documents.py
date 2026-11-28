@@ -232,22 +232,35 @@ def train(args):
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for epoch in range(1, args.epochs + 1):
-        total = 0.0
-        for source, target in loader:
-            optimizer.zero_grad(set_to_none=True)
-            loss = diffusion.loss(model, source.to(device), target.to(device))
-            loss.backward()
-            optimizer.step()
-            total += float(loss.detach()) * len(source)
-        print(f"Epoch {epoch}/{args.epochs}  denoising MSE {total / len(data):.6f}", flush=True)
+        loss = train_epoch(model, diffusion, optimizer, loader, device)
+        print(f"Epoch {epoch}/{args.epochs}  denoising MSE {loss:.6f}", flush=True)
     checkpoint = dict(version=1, channels=args.channels, diffusion_steps=args.diffusion_steps,
                       size=size, layout=args.layout, model=model.state_dict(), epochs=args.epochs,
                       train_samples=len(data), seed=args.seed)
-    with tempfile.NamedTemporaryFile(dir=args.output.parent, delete=False) as handle:
+    save_checkpoint(args.output, checkpoint)
+
+
+def train_epoch(model, diffusion, optimizer, loader, device, *, ink_weight=0):
+    model.train()
+    total = 0.0
+    for source, target in loader:
+        optimizer.zero_grad(set_to_none=True)
+        loss = diffusion.loss(model, source.to(device), target.to(device), ink_weight=ink_weight)
+        loss.backward()
+        optimizer.step()
+        total += float(loss.detach()) * len(source)
+    return total / len(loader.dataset)
+
+
+def save_checkpoint(path, checkpoint):
+    import torch
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
     try:
         torch.save(checkpoint, temporary)
-        os.replace(temporary, args.output)
+        os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -257,7 +270,6 @@ class Generator:
         import torch
         from thesis.palette_diffusion import Diffusion, PaletteUNet
 
-        self.torch = torch
         self.device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
         if checkpoint["version"] != 1:
@@ -269,11 +281,17 @@ class Generator:
         self.steps = args.steps if args.steps is not None else min(50, checkpoint["diffusion_steps"])
 
     def image(self, path, seed):
-        source = source_tensor(path, self.size).unsqueeze(0).to(self.device)
-        random_source = self.torch.Generator(device=self.device).manual_seed(seed)
-        generated = self.diffusion.sample(self.model, source, self.steps, random_source)
-        pixels = ((generated[0, 0] + 1) * 127.5).round().byte().cpu().numpy()
-        return Image.fromarray(pixels)
+        source = source_tensor(path, self.size)
+        return sample_image(self.model, self.diffusion, source, self.steps, seed, self.device)
+
+
+def sample_image(model, diffusion, source, steps, seed, device):
+    import torch
+
+    random_source = torch.Generator(device=device).manual_seed(seed)
+    generated = diffusion.sample(model, source.unsqueeze(0).to(device), steps, random_source)
+    pixels = ((generated[0, 0] + 1) * 127.5).round().byte().cpu().numpy()
+    return Image.fromarray(pixels)
 
 
 def write_pdf(path, pages):
@@ -339,21 +357,32 @@ def evaluate(args):
         raise ValueError(f"Split is empty: {args.split}")
     generator = Generator(args)
     options = ocr_options(args, 7 if generator.layout == "line" else 6)
+    evaluate_rows(rows, args.dataset_root, args.output, args.checkpoint.stem,
+                  lambda path, row, index: generator.image(path, args.seed + index),
+                  options, args.normalization)
+
+
+def evaluate_rows(rows, root, output, model, generate_image, options, normalization, *, export_text=False):
+    texts = output / "ocr_text"
+    if export_text:
+        texts.mkdir(parents=True, exist_ok=True)
     predictions = []
     for index, row in enumerate(rows):
-        source = resolve_relative(args.dataset_root, row["image_path"])
-        path = args.output / "pdfs" / f"{index + 1:06d}.pdf"
-        write_pdf(path, [generator.image(source, args.seed + index)])
+        source = resolve_relative(root, row["image_path"])
+        path = output / "pdfs" / f"{index + 1:06d}.pdf"
+        write_pdf(path, [generate_image(source, row, index)])
         try:
             prediction = read_document(path, **options)
         except RuntimeError as error:
             raise RuntimeError(f"OCR failed for {row['sample_id']} ({path}): {error}") from error
-        predictions.append(dict(sample_id=row["sample_id"], model=args.checkpoint.stem,
+        if export_text:
+            (texts / f"{path.stem}.txt").write_text(prediction + "\n", encoding="utf-8")
+        predictions.append(dict(sample_id=row["sample_id"], model=model,
                                 reference=row["text"], prediction=prediction,
-                                pdf=path.relative_to(args.output).as_posix()))
+                                pdf=path.relative_to(output).as_posix()))
         print(f"Scored {index + 1}/{len(rows)}", flush=True)
-    write_csv(args.output / "predictions.csv", predictions[0].keys(), predictions)
-    report(predictions, args.output, mode=args.normalization)
+    write_csv(output / "predictions.csv", predictions[0].keys(), predictions)
+    return report(predictions, output, mode=normalization)[model]
 
 
 def read_command(args):
