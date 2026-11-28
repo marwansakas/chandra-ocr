@@ -2,6 +2,7 @@
 thesis/assets/synthetic_fonts/** -text
 *.sh text eol=lf
 *.sbatch text eol=lf
+thesis/SLURM_PROJECT_GUIDE.pdf binary
 
 # These experiment sources/runners are bound by raw SHA256 in completed runs.
 # Preserve their exact bytes, including existing CRLF/mixed line endings.

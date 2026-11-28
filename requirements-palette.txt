@@ -1,0 +1,3 @@
+-r requirements-diffusion.txt
+-r requirements-synthetic.txt
+PyMuPDF>=1.24,<2

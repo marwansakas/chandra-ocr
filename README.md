@@ -216,6 +216,9 @@ python pipelines/my_TrOCR_run.py \
 
 TrOCR uses a ViT image encoder and autoregressive text decoder.
 
+For image-only diffusion, generated PDF reading, dataset letter counts and
+shared per-letter OCR reports, see [Palette document generation](thesis/PALETTE_DOCUMENTS.md).
+
 ## 7. TrOCR augmentation experiments
 
 To generate separate Arabic synthetic training pairs or variations of your real
