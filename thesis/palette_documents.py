@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import io
 import os
 from pathlib import Path
 import random
 import subprocess
 import tempfile
+import unicodedata
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from thesis.diffusion.data import PARTITIONS, file_hash, load_frozen, resolve_relative
 from thesis.diffusion.tokenizer import read_literal
-from thesis.scripts.generate_synthetic_lines import ArabicRenderer, DEFAULT_FONTS
+from thesis.scripts.generate_synthetic_lines import ArabicRenderer, DEFAULT_FONTS, MissingGlyphError
 from thesis.text_diagnostics import read_rows, report, write_csv
 
 
@@ -65,14 +66,92 @@ def fit_canvas(image, size):
     return canvas
 
 
+class PaletteRenderer:
+    """Use the primary face when possible, then mix faces on a shared baseline."""
+
+    def __init__(self, font_dir, fallback_dirs=()):
+        self.primary = ArabicRenderer(font_dir.resolve())
+        self.fallback_dirs = tuple(dict.fromkeys(Path(p).resolve() for p in (DEFAULT_FONTS, *fallback_dirs)))
+        self.visual = None
+
+    def render(self, text):
+        try:
+            image, _ = self.primary.render(text, random.Random(0), max_width=10000)
+            return image
+        except MissingGlyphError:
+            return self.render_with_fallback(text)
+
+    def render_with_fallback(self, text):
+        if self.visual is None:
+            self.visual = ArabicRenderer(DEFAULT_FONTS, "fallback")
+            coverage = {path: cmap for path, cmap, _ in self.primary.fonts}
+            for directory in self.fallback_dirs:
+                renderer = self.visual if directory == DEFAULT_FONTS.resolve() else ArabicRenderer(directory)
+                for path, cmap, _ in renderer.fonts:
+                    coverage[path] = cmap
+            self.faces = [
+                (ImageFont.truetype(str(path), 52, layout_engine=ImageFont.Layout.BASIC), cmap)
+                for path, cmap in coverage.items()
+            ]
+
+        # Shape and reorder the entire line before splitting it into font runs.
+        # Splitting logical Arabic first would break joins and bidirectional order.
+        clusters = []
+        for char in self.visual.display_text(text):
+            if unicodedata.category(char) == "Cf":
+                continue
+            if clusters and unicodedata.category(char).startswith("M"):
+                clusters[-1] += char
+            else:
+                clusters.append(char)
+
+        runs, missing = [], set()
+        for cluster in clusters:
+            needed = {ord(char) for char in cluster if not char.isspace()}
+            font = next((face for face, cmap in self.faces if needed <= cmap), None)
+            if font is None:
+                missing.add(cluster)
+            elif runs and runs[-1][0] is font:
+                runs[-1][1].append(cluster)
+            else:
+                runs.append((font, [cluster]))
+        if missing:
+            raise UnsupportedGlyphs(missing)
+        if not runs:
+            raise ValueError("Transcript line rendered without visible characters")
+
+        positions, x = [], 0
+        for font, clusters in runs:
+            portion = "".join(clusters)
+            left, top, right, bottom = font.getbbox(portion, anchor="ls")
+            positions.append((font, portion, x, (x + left, top, x + right, bottom)))
+            x += round(font.getlength(portion))
+        left = min(box[0] for _, _, _, box in positions)
+        top = min(box[1] for _, _, _, box in positions)
+        right = max(box[2] for _, _, _, box in positions)
+        bottom = max(box[3] for _, _, _, box in positions)
+        if right - left > 10000:
+            raise ValueError("A text line is too wide. Split it into shorter complete lines.")
+        image = Image.new("L", (right - left + 4, bottom - top + 4), 255)
+        draw = ImageDraw.Draw(image)
+        for font, portion, x, _ in positions:
+            draw.text((x - left + 2, 2 - top), portion, font=font, fill=25, anchor="ls")
+        return image
+
+
+class UnsupportedGlyphs(ValueError):
+    def __init__(self, clusters):
+        self.codes = sorted("+".join(f"U+{ord(c):04X}" for c in cluster) for cluster in clusters)
+        super().__init__(", ".join(self.codes))
+
+
 def target_image(text, renderer):
     lines = []
     for line in text.splitlines():
         if not line.strip():
             lines.append(Image.new("L", (1, 35), 255))
             continue
-        image, _ = renderer.render(line.expandtabs(), random.Random(0), max_width=10000)
-        image = image.convert("L")
+        image = renderer.render(line.expandtabs()).convert("L")
         box = ImageChops.difference(image, Image.new("L", image.size, image.getpixel((0, 0)))).getbbox()
         if box is None:
             raise ValueError(f"Transcript line rendered without ink: {line!r}")
@@ -101,14 +180,26 @@ class TrainingPairs:
         self.root = root
         self.size = size
         self.targets = []
+        missing = Counter()
+        examples = []
         for row in rows:
             text = row["text"]
             if layout == "line":
                 text = " ".join(text.split())
             try:
                 self.targets.append(fit_canvas(target_image(text, renderer), size))
+            except UnsupportedGlyphs as error:
+                missing.update(error.codes)
+                if len(examples) < 8:
+                    examples.append(f"{row['sample_id']}: {error}")
             except ValueError as error:
                 raise ValueError(f"{row['sample_id']}: {error}") from error
+        if missing:
+            missing_codes = ", ".join(f"{code} ({count} samples)" for code, count in missing.most_common())
+            raise ValueError(
+                f"Fonts are missing glyphs: {missing_codes}. Add .ttf/.otf fonts with "
+                f"--fallback-font-dir or review those transcripts. Example samples: {'; '.join(examples)}"
+            )
 
     def __len__(self):
         return len(self.rows)
@@ -133,7 +224,8 @@ def train(args):
         raise ValueError("Training split is empty")
     torch.manual_seed(args.seed)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    data = TrainingPairs(rows, args.dataset_root, size, ArabicRenderer(args.font_dir), args.layout)
+    data = TrainingPairs(rows, args.dataset_root, size,
+                         PaletteRenderer(args.font_dir, args.fallback_font_dir), args.layout)
     loader = DataLoader(data, batch_size=args.batch_size, shuffle=True)
     model = PaletteUNet(args.channels).to(device)
     diffusion = Diffusion(args.diffusion_steps).to(device)
@@ -302,6 +394,8 @@ def main():
     fit.add_argument("--output", required=True, type=Path)
     fit.add_argument("--layout", choices=("line", "page"), default="line")
     fit.add_argument("--font-dir", type=Path, default=DEFAULT_FONTS / "amiri")
+    fit.add_argument("--fallback-font-dir", type=Path, action="append", default=[],
+                     help="Additional .ttf/.otf faces for glyphs the bundled fonts cannot render")
     fit.add_argument("--width", type=int)
     fit.add_argument("--height", type=int)
     fit.add_argument("--channels", type=int, default=32)

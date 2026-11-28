@@ -7,6 +7,32 @@ import pytest
 from thesis import palette_documents, text_diagnostics
 
 
+MIXED_ARABIC = "التضاد : هو علاقة عكسية بين كلمتين. مثل : - ليل ≠ نهار"
+
+
+def test_palette_renders_reported_mixed_font_line():
+    pytest.importorskip("fontTools")
+    pytest.importorskip("arabic_reshaper")
+    pytest.importorskip("bidi")
+    renderer = palette_documents.PaletteRenderer(palette_documents.DEFAULT_FONTS / "amiri")
+    image = palette_documents.target_image(MIXED_ARABIC, renderer)
+    changed = palette_documents.target_image(MIXED_ARABIC.replace("≠", "="), renderer)
+    assert image.width > image.height
+    assert image.getextrema() == (25, 255)
+    assert (image.size, image.tobytes()) != (changed.size, changed.tobytes())
+    assert palette_documents.target_image("≠", renderer).getextrema() == (25, 255)
+
+
+def test_palette_reports_uncovered_glyph_across_training_samples(tmp_path):
+    pytest.importorskip("fontTools")
+    pytest.importorskip("arabic_reshaper")
+    pytest.importorskip("bidi")
+    renderer = palette_documents.PaletteRenderer(palette_documents.DEFAULT_FONTS / "amiri")
+    rows = [dict(sample_id=name, text="نهار ක") for name in ("line-a", "line-b")]
+    with pytest.raises(ValueError, match=r"U\+0D9A \(2 samples\).*line-a.*line-b"):
+        palette_documents.TrainingPairs(rows, tmp_path, (64, 24), renderer, "line")
+
+
 def test_model_independent_letter_report_and_histogram(tmp_path):
     rows = [
         dict(reference_literal="بتك", text="بثك", model="mdiff"),
@@ -59,7 +85,8 @@ def run_image_only_workflow(root, monkeypatch):
         image = Image.new("L", (64, 24), 255)
         ImageDraw.Draw(image).rectangle((1, 1, 6 + index, 20), fill=0)
         image.save(root / f"{split}.png")
-        rows.append(dict(sample_id=split, split=split, image_path=f"{split}.png", text="سلام"))
+        rows.append(dict(sample_id=split, split=split, image_path=f"{split}.png",
+                         text=MIXED_ARABIC if split == "train" else "سلام"))
     manifest = root / "dataset.jsonl"
     manifest.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
     checkpoint = root / "model.pt"

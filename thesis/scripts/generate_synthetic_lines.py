@@ -89,6 +89,10 @@ def demo_sentence(rng: random.Random) -> str:
     return rng.choice(templates)()
 
 
+class MissingGlyphError(ValueError):
+    """The configured fonts do not cover a transcript."""
+
+
 class ArabicRenderer:
     def __init__(self, font_dir: Path, engine: str = "auto"):
         from PIL import features
@@ -130,7 +134,7 @@ class ArabicRenderer:
         needed = {ord(c) for c in display if not c.isspace() and c not in "\u200c\u200d"}
         compatible = [(p, digest) for p, cmap, digest in self.fonts if needed <= cmap]
         if not compatible:
-            raise ValueError(f"No font covers every rendered character in: {text!r}")
+            raise MissingGlyphError(f"No font covers every rendered character in: {text!r}")
         path, digest = rng.choice(compatible)
         size = rng.randint(40, 64)
         layout = ImageFont.Layout.RAQM if self.raqm else ImageFont.Layout.BASIC

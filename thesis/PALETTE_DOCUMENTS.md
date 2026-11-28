@@ -69,6 +69,8 @@ py -3.11 -m thesis.palette_documents generate --checkpoint runs/palette/line.pt 
 
 Use the default line layout for cropped lines. Pass multiple line photos in top-to-bottom order to put their generated images on one PDF page. For whole-page photos, train a separate checkpoint with `--layout page` using page images and transcripts with the intended line breaks. Page targets are re-typeset using the transcript line breaks and standard spacing. The page model must learn the visual correspondence, and the quality depends on resolution, alignment, and the amount of paired training data.
 
+Palette prefers Amiri and uses the bundled fallback faces for individual glyphs such as `≠`. If training reports unsupported Unicode code points, add a directory containing suitable `.ttf` or `.otf` fonts with `--fallback-font-dir /path/to/fonts` or review the named labels if the characters are transcription artifacts. The original characters are preserved.
+
 ## Read and compare
 
 ```powershell
