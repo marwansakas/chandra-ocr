@@ -1,0 +1,273 @@
+CHANDRA-OCR MODEL RUN GUIDE
+===========================
+
+This is the single command reference for the OCR model families currently exposed
+by the project. It states whether a model starts from published/pretrained weights
+or requires a project-trained checkpoint. Run commands from the repository root.
+
+DATASETS
+--------
+
+Children database (the standard input for all line OCR runners):
+  thesis/datasets/ground_truth_lines/<sample-id>/image.png
+  thesis/datasets/ground_truth_lines/<sample-id>/ground_truth.txt
+
+The five pretrained adapters and the Chandra/Invizo runners expect this image-plus-
+label folder layout. They can use another database only after it is exported into
+the same layout. Labels are read only for scoring; they are never given to OCR.
+
+KHATT is handled by the supplied KHATT workflow, not by passing its Hugging Face
+dataset directory to a children-line runner. Its preparation command downloads or
+uses the official KHATT train/validation splits, creates a frozen snapshot, and
+preserves their transcript orientation. The direct KHATT model command is in the
+KHATT section below.
+
+Set reusable paths on Linux/cluster machines:
+
+  DATA=thesis/datasets/ground_truth_lines
+  TEST=thesis/datasets/ground_truth_lines_ml/test.jsonl
+
+Use --limit 5 on a new command for a short smoke test. The pretrained runners
+accept --resume on a first invocation and use it later to continue matching
+settings safely.
+
+1. CHANDRA
+----------
+
+Status: external published OCR runtime; not bundled or trained by this repository.
+Requirements: install Chandra from its upstream instructions, then activate the
+environment that provides the `chandra` executable. The project Python packages
+are also needed for the runner.
+Children database:
+
+  conda activate chandra
+  python pipelines/chandra_run.py --input-root "$DATA" --output-root thesis/predictions/chandra --test-manifest "$TEST" --chandra "$(command -v chandra)" --method hf --continue-on-error
+
+KHATT: first export KHATT as image.png/ground_truth.txt sample folders if you need
+this external baseline; no direct KHATT adapter is supplied.
+
+2. INVIZO
+---------
+
+Status: external published OCR runtime; not bundled or trained by this repository.
+Requirements: download/install the chosen Invizo release and replace the command
+template below with that release's actual inference launcher. The template must
+contain both {input} and {output}.
+Children database:
+
+  python pipelines/invizo_run.py --input-root "$DATA" --output-root thesis/predictions/invizo --test-manifest "$TEST" --command "python external/invizo/infer.py --input {input} --output {output}" --continue-on-error
+
+KHATT: export to the standard sample-folder layout first; no direct KHATT adapter
+is supplied.
+
+3. THESIS TrOCR
+---------------
+
+Status: project-trained checkpoint. Training starts from the base TrOCR checkpoint
+used by the training script, but the usable OCR checkpoint is produced locally.
+Requirements: Python packages in requirements.txt (PyTorch/Transformers, Pillow,
+datasets and sentencepiece); CUDA is recommended.
+Prepare and train on the children database:
+
+  python thesis/scripts/train_line_ocr_model.py --prepare-only --split-strategy line
+  python thesis/scripts/train_line_ocr_model.py --epochs 5 --batch-size 4 --views-per-line 3 --augmentation-profile light
+
+Run the resulting checkpoint:
+
+  python pipelines/my_TrOCR_run.py --model thesis/models/ground_truth_line_trocr --input-root "$DATA" --output-root thesis/predictions/my_TrOCR --batch-size 8 --device cuda
+
+KHATT: the trainer can stream a specified number of KHATT training samples into
+the training partition. It is training-only (not a separate KHATT inference
+adapter) and needs network access on first use:
+
+  python thesis/scripts/train_line_ocr_model.py --khatt-samples 1000 --epochs 5 --batch-size 4 --views-per-line 3 --augmentation-profile light
+
+4. TrOCR AUGMENTATION VARIANTS
+------------------------------
+
+Status: project-trained variants of Thesis TrOCR (none, light, scan, geometry,
+stroke, mixed). Requirements: same as Thesis TrOCR.
+Children database:
+
+  python thesis/scripts/train_trocr_augmentation_models.py --profiles none,light,scan,geometry,stroke,mixed --epochs 5 --batch-size 4 --views-per-line 3 --device cuda
+
+Checkpoints are written below thesis/models/augmentation_trocr/. These are training
+experiments on the children data; no direct KHATT preparation is supplied.
+
+5. GENERAL-ARABIC DICTIONARY-AWARE TrOCR
+----------------------------------------
+
+Status: not a separate visual model. It re-decodes a trained Thesis TrOCR
+checkpoint using a downloaded pinned Arabic Hunspell dictionary.
+Requirements: requirements.txt plus the dictionary download, and an existing
+Thesis TrOCR checkpoint.
+
+  python -m pip install -r requirements.txt
+  python thesis/scripts/download_general_arabic_dictionary.py
+  python pipelines/general_arabic_trocr_run.py --model thesis/models/ground_truth_line_trocr --test-manifest "$TEST" --output-root thesis/predictions/general_arabic_TrOCR --device cuda
+
+KHATT: same limitation as Thesis TrOCR; it needs a compatible trained checkpoint.
+
+6. CNN-FRONTED TrOCR
+--------------------
+
+Status: project-trained CNN + TrOCR checkpoint; it is separate from the baseline.
+Requirements: requirements.txt and CUDA-recommended PyTorch.
+Children database:
+
+  python thesis/scripts/train_cnn_trocr_model.py --epochs 5 --batch-size 4
+  python pipelines/cnn_TrOCR_run.py --model thesis/models/ground_truth_line_cnn_trocr --input-root "$DATA" --output-root thesis/predictions/cnn_TrOCR --batch-size 8 --device cuda
+
+KHATT: the trainer can stream KHATT training samples, without changing the
+children test partition:
+
+  python thesis/scripts/train_cnn_trocr_model.py --khatt-samples 1000 --epochs 5 --batch-size 4
+
+7. PADDLEOCR ARABIC PP-OCRv5
+----------------------------
+
+Status: published pretrained Arabic recognition weights, downloaded automatically
+by PaddleOCR on first use; no fine-tuning occurs in this project command.
+Requirements: Python 3.10+ and pretrained_ocr/requirements/paddle.txt. CPU works.
+
+  python3 -m venv .venv-ocr-paddle
+  .venv-ocr-paddle/bin/python -m pip install --upgrade pip
+  .venv-ocr-paddle/bin/python -m pip install -r pretrained_ocr/requirements/paddle.txt
+  .venv-ocr-paddle/bin/python -m pretrained_ocr run --model paddle-arabic --dataset "$DATA" --test-manifest "$TEST" --device cpu --resume
+
+KHATT: export KHATT to the standard image.png/ground_truth.txt layout, then use
+that export as --dataset (and omit --test-manifest unless you create one).
+
+8. GOT-OCR2.0
+-------------
+
+Status: published pretrained Hugging Face checkpoint; no fine-tuning occurs.
+Requirements: Python 3.10+, a PyTorch build compatible with the machine/GPU, and
+pretrained_ocr/requirements/hf.txt. First run downloads weights and needs network.
+
+  python3 -m venv .venv-ocr-hf
+  .venv-ocr-hf/bin/python -m pip install --upgrade pip
+  .venv-ocr-hf/bin/python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cu128
+  .venv-ocr-hf/bin/python -m pip install -r pretrained_ocr/requirements/hf.txt
+  .venv-ocr-hf/bin/python -m pretrained_ocr run --model got-ocr2 --dataset "$DATA" --test-manifest "$TEST" --device cuda --resume
+
+KHATT: use a standard-layout export as --dataset. This model is an experimental
+Arabic baseline; its original release emphasized English/Chinese.
+
+9. GLM-OCR
+----------
+
+Status: published pretrained Hugging Face checkpoint; no fine-tuning occurs.
+Requirements: the .venv-ocr-hf setup in section 8 (including torchvision).
+
+  .venv-ocr-hf/bin/python -m pretrained_ocr run --model glm-ocr --dataset "$DATA" --test-manifest "$TEST" --device cuda --resume
+
+KHATT: use a standard-layout export as --dataset. This is an experimental Arabic
+baseline; the model card does not explicitly list Arabic support.
+
+10. HUNYUANOCR 1.0
+------------------
+
+Status: published pretrained Hugging Face checkpoint (the project explicitly
+selects its v1.0 subfolder); no fine-tuning occurs.
+Requirements: the .venv-ocr-hf setup in section 8.
+
+  .venv-ocr-hf/bin/python -m pretrained_ocr run --model hunyuan-ocr --dataset "$DATA" --test-manifest "$TEST" --device cuda --resume
+
+KHATT: use a standard-layout export as --dataset.
+
+11. LIGHTONOCR-2
+----------------
+
+Status: published pretrained Hugging Face OCR checkpoint; no fine-tuning occurs.
+Requirements: the .venv-ocr-hf setup in section 8.
+
+  .venv-ocr-hf/bin/python -m pretrained_ocr run --model lighton-ocr2 --dataset "$DATA" --test-manifest "$TEST" --device cuda --resume
+
+KHATT: use a standard-layout export as --dataset. This is an experimental Arabic
+baseline because its release emphasizes European languages.
+
+Compare matching completed pretrained runs:
+
+  .venv-ocr-hf/bin/python -m pretrained_ocr compare --results thesis/predictions/pretrained/held_out
+
+12. CTC LINE OCR (LEGACY EXPERIMENT)
+------------------------------------
+
+Status: project-trained CTC checkpoint; not pretrained by this repository.
+Requirements: requirements.txt (PyTorch, Pillow and its data dependencies).
+It uses the older Surya ground-truth layout, not the clean children dataset:
+thesis/labels/surya_line_ground_truth.
+
+  python thesis/scripts/train_ctc_line_ocr_model.py --help
+  python pipelines/ctc.py --model thesis/models/ctc_line_ocr --dataset-root thesis/labels/surya_line_ground_truth --output thesis/predictions_ctc
+
+KHATT: no direct KHATT adapter is supplied for this legacy pipeline.
+
+13. DIFFUSION LINE OCR / MATCHED-ENCODER AUTOREGRESSIVE CONTROL
+---------------------------------------------------------------
+
+Status: project-trained experimental recognizers. They are initialized randomly
+unless a local ViT checkpoint is explicitly passed during training; they are not
+the published OCR baselines above.
+Requirements: install requirements-diffusion.txt after selecting a compatible
+PyTorch build. Training needs a frozen split made by the diffusion preparation
+workflow. The run directory/checkpoint must already exist for inference.
+
+  python -m pip install -r requirements-diffusion.txt
+  python thesis/scripts/train_diffusion_line_ocr_model.py --dataset-root "$DATA" --split-root thesis/datasets/refiner_split_v1 --output-dir thesis/runs/diffusion-example --device cuda
+  python pipelines/diffusion_line_run.py --model thesis/runs/diffusion-example --input-root "$DATA" --split-root thesis/datasets/refiner_split_v1 --partition test --output-root thesis/predictions/diffusion-example --device cuda
+
+KHATT: use the dedicated KHATT workflow below instead of trying to train this
+older workflow directly on the Hugging Face dataset.
+
+14. KHATT-TO-CHILDREN MDIFF TRANSFER (RECOMMENDED KHATT PATH)
+-------------------------------------------------------------
+
+Status: a new project-trained Arabic MDiff recognizer. It transfers only an
+official pretrained visual encoder; the Arabic decoder/head starts fresh, then
+learns on KHATT and may be fine-tuned on children data.
+Requirements: Python 3.10+, a CUDA-compatible PyTorch >=2.6,<3 installation,
+requirements-khatt-transfer.txt, Hugging Face network access for first download,
+and a GPU allocation for train/evaluate. See thesis/KHATT_TRANSFER.md for Slurm
+commands and recovery.
+
+  python -m venv --system-site-packages .venv-khatt-transfer
+  source .venv-khatt-transfer/bin/activate
+  python -m pip install -r requirements-khatt-transfer.txt
+  python -m thesis.khatt_transfer setup-assets --output thesis/transfer_artifacts/encoder
+  python -m thesis.khatt_transfer prepare-khatt --output thesis/transfer_artifacts/khatt_data
+  python -m thesis.khatt_transfer train --prepared thesis/transfer_artifacts/khatt_data --output thesis/transfer_artifacts/khatt_run --encoder-checkpoint thesis/transfer_artifacts/encoder/best.pth --capacity 256 --max-width 4096 --epochs 100 --patience 10 --batch-size 1 --accumulation 16 --device cuda
+
+Optional children fine-tuning after KHATT pretraining:
+
+  python -m thesis.khatt_transfer prepare-children --dataset-root "$DATA" --init-from thesis/transfer_artifacts/khatt_run/best.pt --split-strategy notebook --output thesis/transfer_artifacts/children_data
+  python -m thesis.khatt_transfer train --prepared thesis/transfer_artifacts/children_data --init-from thesis/transfer_artifacts/khatt_run/best.pt --output thesis/transfer_artifacts/children_run --epochs 30 --patience 7 --warmup-epochs 1 --decoder-lr 3e-5 --encoder-lr 1e-6 --batch-size 1 --accumulation 16 --device cuda
+
+For safe final children scoring only after selection decisions are frozen:
+
+  python -m thesis.khatt_transfer evaluate --prepared thesis/transfer_artifacts/children_data --checkpoint thesis/transfer_artifacts/children_run/best.pt --partition test --output thesis/transfer_artifacts/children_test.json --device cuda
+
+HISTOGRAM COMMANDS
+------------------
+
+The command below counts all literal Unicode characters: Arabic letters, digits,
+spaces, diacritics and punctuation such as '.', '/', ',' and ':'. It writes both
+a sortable CSV and an HTML bar chart that you can open in a browser.
+
+Children database (Linux/macOS):
+
+  python -m thesis.text_diagnostics histogram --dataset "$DATA" --all-characters --output thesis/reports/children_character_histogram.csv --chart thesis/reports/children_character_histogram.html
+
+Children database (PowerShell):
+
+  py -3.11 -m thesis.text_diagnostics histogram --dataset thesis/datasets/ground_truth_lines --all-characters --output thesis/reports/children_character_histogram.csv --chart thesis/reports/children_character_histogram.html
+
+KHATT after `prepare-khatt` (the prepared snapshot manifest stores text in a
+column named `text`; count train and validation separately to avoid ambiguity):
+
+  python -m thesis.text_diagnostics histogram --manifest thesis/transfer_artifacts/khatt_data/train.jsonl --all-characters --output thesis/reports/khatt_train_character_histogram.csv --chart thesis/reports/khatt_train_character_histogram.html
+  python -m thesis.text_diagnostics histogram --manifest thesis/transfer_artifacts/khatt_data/validation.jsonl --all-characters --output thesis/reports/khatt_validation_character_histogram.csv --chart thesis/reports/khatt_validation_character_histogram.html
+
+If a different manifest stores transcription in another column, add
+`--text-column COLUMN_NAME`. To count letters only, omit `--all-characters`.

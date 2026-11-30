@@ -52,6 +52,10 @@ def test_model_independent_letter_report_and_histogram(tmp_path):
     assert letters["ar", "ت"]["accuracy"] == "1.0"
     assert text_diagnostics.histogram(["بَ ت!١", "ب"], tmp_path / "hist.csv") == (3, 2)
     assert list(text_diagnostics.read_rows(tmp_path / "hist.csv"))[0]["codepoint"] == "U+0628"
+    chart = tmp_path / "histogram.html"
+    assert text_diagnostics.histogram(["ب. /,:\t"], tmp_path / "all.csv", all_characters=True, chart=chart) == (7, 7)
+    page = chart.read_text(encoding="utf-8")
+    assert "U+002E" in page and "U+002F" in page and "TAB" in page
 
 
 def test_separate_references_and_legacy_page_paths(tmp_path):

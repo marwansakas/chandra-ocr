@@ -32,6 +32,10 @@ Add `--test-manifest thesis/datasets/ground_truth_lines_ml/test.jsonl` to evalua
 only your existing held-out samples. Those results go under
 `thesis/predictions/pretrained/held_out/<model>/`.
 
+For a concise command reference covering every exposed OCR model family, its
+requirements, checkpoint status, children/KHATT commands, and the character
+histogram, see [MODEL_RUN_GUIDE.txt](MODEL_RUN_GUIDE.txt).
+
 The clean labeled line dataset supports held-out evaluation. Chandra-generated
 pseudo-labels must not be treated as manual ground truth.
 

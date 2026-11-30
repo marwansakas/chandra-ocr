@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import csv
+from html import escape
 import json
 from pathlib import Path
 import unicodedata
@@ -42,18 +43,62 @@ def codepoint(character):
     return f"U+{ord(character):04X}"
 
 
-def histogram(texts, output, *, all_characters=False):
+def character_label(character):
+    """Make whitespace and controls visible without changing the CSV value."""
+    return {
+        " ": "SPACE",
+        "\t": "TAB",
+        "\n": "LINE FEED",
+        "\r": "CARRIAGE RETURN",
+    }.get(character, character)
+
+
+def write_histogram_chart(path, rows):
+    """Write a self-contained, dependency-free chart for every observed character."""
+    maximum = max((row["count"] for row in rows), default=1)
+    bars = "\n".join(
+        "<tr>"
+        f"<td class=\"character\">{escape(character_label(row['character']))}</td>"
+        f"<td>{row['codepoint']}</td><td>{escape(row['unicode_name'])}</td>"
+        f"<td class=\"number\">{row['count']}</td>"
+        f"<td><div class=\"bar\" style=\"width:{100 * row['count'] / maximum:.4f}%\"></div></td>"
+        "</tr>"
+        for row in rows
+    )
+    page = f"""<!doctype html>
+<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Character histogram</title>
+<style>
+body {{ font-family: system-ui, sans-serif; margin: 2rem; color: #172033; }}
+table {{ border-collapse: collapse; width: 100%; max-width: 1100px; }}
+th, td {{ border-bottom: 1px solid #d8deea; padding: .45rem .6rem; text-align: left; }}
+th {{ position: sticky; top: 0; background: #f8faff; }}
+.character {{ font-family: "Noto Naskh Arabic", "Segoe UI", sans-serif; font-size: 1.15rem; direction: auto; }}
+.number {{ text-align: right; font-variant-numeric: tabular-nums; }}
+.bar {{ height: 1rem; min-width: 2px; background: #2774ae; border-radius: 2px; }}
+</style></head><body>
+<h1>Character histogram</h1><p>{len(rows)} unique characters. Counts include every character selected by the command.</p>
+<table><thead><tr><th>Character</th><th>Code point</th><th>Unicode name</th><th>Count</th><th>Relative frequency</th></tr></thead>
+<tbody>{bars}</tbody></table></body></html>
+"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(page, encoding="utf-8")
+
+
+def histogram(texts, output, *, all_characters=False, chart=None):
     counts = Counter()
     for text in texts:
         text = unicodedata.normalize("NFC", text)
         counts.update(text if all_characters else letter_sequence(text))
     total = sum(counts.values())
     fields = ("character", "codepoint", "unicode_name", "category", "count", "fraction")
-    write_csv(output, fields, (
+    rows = [
         dict(character=c, codepoint=codepoint(c), unicode_name=unicodedata.name(c, ""),
              category=unicodedata.category(c), count=n, fraction=n / total)
         for c, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    ))
+    ]
+    write_csv(output, fields, rows)
+    if chart:
+        write_histogram_chart(chart, rows)
     return total, len(counts)
 
 
@@ -177,6 +222,8 @@ def main():
     hist.add_argument("--label-glob", default="**/ground_truth.txt")
     hist.add_argument("--all-characters", action="store_true")
     hist.add_argument("--output", required=True, type=Path)
+    hist.add_argument("--chart", type=Path,
+                      help="Optional self-contained HTML bar chart; open it in any browser")
     errors = commands.add_parser("evaluate")
     errors.add_argument("predictions", type=Path)
     errors.add_argument("--output", required=True, type=Path)
@@ -198,8 +245,10 @@ def main():
         else:
             texts = (row[args.text_column] for row in read_rows(args.manifest))
         total, unique = histogram((t for t in texts if t.strip() and t.strip().casefold() != "ignore"),
-                                  args.output, all_characters=args.all_characters)
+                                  args.output, all_characters=args.all_characters, chart=args.chart)
         print(f"{total} occurrences across {unique} characters written to {args.output}")
+        if args.chart:
+            print(f"Chart written to {args.chart}")
     else:
         rows = read_rows(args.predictions)
         if args.path_root:

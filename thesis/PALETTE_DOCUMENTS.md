@@ -102,8 +102,9 @@ For a prediction-only export, add `--references test.jsonl` to join the manifest
 ```powershell
 py -3.11 -m thesis.text_diagnostics histogram --dataset thesis/labels/surya_line_ground_truth --label-glob '*/ground_truth.txt' --output thesis/transfer_artifacts/palette/page_label_letter_histogram.csv
 py -3.11 -m thesis.text_diagnostics histogram --manifest D:/arabic-data/splits/train.jsonl --output runs/palette/train_letter_histogram.csv
+py -3.11 -m thesis.text_diagnostics histogram --dataset thesis/datasets/ground_truth_lines --all-characters --output runs/all_characters.csv --chart runs/all_characters.html
 ```
 
-The inventory lists each observed Unicode letter, its code point, name, count and share. Use `--all-characters` to include digits, separate marks, whitespace and punctuation. For a mixed page/line dataset, select one label level with `--label-glob` to avoid double-counting. A manifest inventory reads embedded transcripts from `text` by default, configurable with `--text-column`.
+The inventory lists each observed Unicode letter, its code point, name, count and share. Use `--all-characters` to include digits, separate marks, whitespace and punctuation such as `.`, `/`, `,` and `:`. Add `--chart path/to/histogram.html` to create a self-contained visual bar chart that can be opened in any browser. For a mixed page/line dataset, select one label level with `--label-glob` to avoid double-counting. A manifest inventory reads embedded transcripts from `text` by default, configurable with `--text-column`.
 
 Design reference: [Palette: Image-to-Image Diffusion Models](https://arxiv.org/abs/2111.05826).
