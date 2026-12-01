@@ -62,10 +62,8 @@ class HFBackend:
         return {}
 
     def predict(self, path: Path):
-        from PIL import Image, ImageOps
-
-        with Image.open(path) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
+        from ..image_processing import load_ocr_image
+        image = load_ocr_image(path, getattr(self.options, "image_mode", "rgb"))
         inputs = self.make_inputs(image)
         inputs.pop("token_type_ids", None)
         inputs = {k: v.to(device=self.device, dtype=self.dtype) if v.is_floating_point()

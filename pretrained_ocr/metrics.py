@@ -11,7 +11,7 @@ def normalize(text, mode=DEFAULT_NORMALIZATION):
         return text
     text = unicodedata.normalize("NFC", text)
     if mode == "arabic-light":
-        text = unicodedata.normalize("NFKD", text).replace("\u0640", "")
+        text = unicodedata.normalize("NFKD", text).replace("\u0640", "").replace("ٱ", "ا")
         text = "".join(
             c for c in text
             if not unicodedata.category(c).startswith("M")
@@ -54,6 +54,83 @@ def edit_operations(reference, prediction):
         previous = current
     _, substitutions, deletions, insertions = previous[-1]
     return substitutions, deletions, insertions
+
+
+def character_alignment(reference, prediction):
+    """Return one deterministic Levenshtein alignment for two character strings.
+
+    Each item is ``(operation, reference_character, predicted_character)``.
+    The tie-breaking order matches :func:`edit_operations`: substitution,
+    deletion, then insertion.
+    """
+    rows, columns = len(reference), len(prediction)
+    distances = [[0] * (columns + 1) for _ in range(rows + 1)]
+    for row in range(rows + 1):
+        distances[row][0] = row
+    for column in range(columns + 1):
+        distances[0][column] = column
+    for row in range(1, rows + 1):
+        for column in range(1, columns + 1):
+            if reference[row - 1] == prediction[column - 1]:
+                distances[row][column] = distances[row - 1][column - 1]
+            else:
+                distances[row][column] = 1 + min(
+                    distances[row - 1][column - 1],  # substitution
+                    distances[row - 1][column],      # deletion
+                    distances[row][column - 1],      # insertion
+                )
+    alignment = []
+    row, column = rows, columns
+    while row or column:
+        if row and column and reference[row - 1] == prediction[column - 1]:
+            alignment.append(("correct", reference[row - 1], prediction[column - 1]))
+            row, column = row - 1, column - 1
+        elif row and column and distances[row][column] == distances[row - 1][column - 1] + 1:
+            alignment.append(("substitution", reference[row - 1], prediction[column - 1]))
+            row, column = row - 1, column - 1
+        elif row and distances[row][column] == distances[row - 1][column] + 1:
+            alignment.append(("deletion", reference[row - 1], ""))
+            row -= 1
+        else:
+            alignment.append(("insertion", "", prediction[column - 1]))
+            column -= 1
+    return list(reversed(alignment))
+
+
+def letter_error_rates(rows, mode=DEFAULT_NORMALIZATION):
+    """Return per-reference-letter error rates, ordered worst to best.
+
+    ``appearances`` is the number of times a letter occurs in normalized ground
+    truth. ``correct_guesses`` counts exact, aligned predictions of that letter;
+    substitutions and deletions are errors for the reference letter. Insertions
+    cannot belong to a specific reference letter, but remain included in CER.
+    """
+    counts = {}
+    for row in rows:
+        reference = normalize(str(row["reference"]), mode)
+        prediction = normalize(str(row.get("raw_prediction", row.get("prediction", ""))), mode)
+        for letter in prediction:
+            if letter.isalpha():
+                item = counts.setdefault(letter, {"letter": letter, "appearances": 0,
+                                                   "correct_guesses": 0, "predicted_appearances": 0})
+                item["predicted_appearances"] += 1
+        for operation, reference_letter, _ in character_alignment(reference, prediction):
+            if not reference_letter.isalpha():
+                continue
+            item = counts.setdefault(reference_letter, {"letter": reference_letter, "appearances": 0,
+                                                        "correct_guesses": 0, "predicted_appearances": 0})
+            item["appearances"] += 1
+            if operation == "correct":
+                item["correct_guesses"] += 1
+    report = []
+    for item in counts.values():
+        if not item["appearances"]:
+            continue
+        item["errors"] = item["appearances"] - item["correct_guesses"]
+        item["error_rate"] = item["errors"] / item["appearances"]
+        item["error_percentage"] = 100 * item["error_rate"]
+        report.append(item)
+    return sorted(report, key=lambda item: (-item["error_rate"], -item["appearances"], item["letter"]))
 
 
 def precision_recall_f1(correct, reference_total, prediction_total):

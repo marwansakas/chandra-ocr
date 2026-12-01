@@ -1,6 +1,7 @@
 import argparse
 import unittest
 from unittest.mock import patch
+import numpy as np
 
 from pretrained_ocr.models import paddle_arabic
 from pretrained_ocr.models.got_ocr2 import Backend as GotBackend
@@ -38,7 +39,8 @@ class AdapterContractTests(unittest.TestCase):
         backend = paddle_arabic.Backend.__new__(paddle_arabic.Backend)
         result = argparse.Namespace(json={"res": {"rec_text": "كتاب", "rec_score": 0.8}})
         backend.model = argparse.Namespace(predict=lambda **kwargs: iter([result]))
-        prediction = backend.predict("image.png")
+        with patch("pretrained_ocr.image_processing.load_ocr_image", return_value=np.zeros((2, 3, 3), dtype=np.uint8)):
+            prediction = backend.predict("image.png")
         self.assertEqual(prediction.text, 'كتاب')
         self.assertEqual(prediction.confidence, 0.8)
 

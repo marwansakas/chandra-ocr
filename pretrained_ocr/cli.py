@@ -14,7 +14,8 @@ from statistics import median
 
 from . import __version__
 from .dataset import check_output_path, read_dataset, read_test_manifest, select_samples
-from .metrics import DEFAULT_NORMALIZATION, aggregate, normalize, score
+from .metrics import DEFAULT_NORMALIZATION, aggregate, letter_error_rates, normalize, score
+from .image_processing import IMAGE_MODES
 from .models import load_backend
 from .registry import MODELS
 
@@ -46,7 +47,23 @@ def packages():
 
 def load_selection(args):
     split = read_test_manifest(args.test_manifest) if args.test_manifest else None
+    if split and args.manifest:
+        raise ValueError("Use only one of --test-manifest and --manifest")
     samples, skipped = read_dataset(args.dataset, sample_ids=split["sample_ids"] if split else None)
+    if args.manifest:
+        root = args.dataset.resolve()
+        by_path = {sample.image: sample for sample in samples}
+        selected_paths = []
+        for line in args.manifest.read_text(encoding="utf-8-sig").splitlines():
+            if not line.strip():
+                continue
+            path = (root / line.split("\t", 1)[0]).resolve()
+            if not path.is_relative_to(root) or path not in by_path:
+                raise ValueError(f"Manifest contains an invalid or unlabeled image: {path}")
+            if path in selected_paths:
+                raise ValueError(f"Duplicate image in manifest: {path}")
+            selected_paths.append(path)
+        samples = [by_path[path] for path in selected_paths]
     selected = select_samples(samples, args.start_line, args.limit)
     if split:
         print(f"Held-out manifest: {split['path']} ({len(split['sample_ids'])} samples)")
@@ -73,11 +90,12 @@ def write_reports(output, rows, context):
     # Failures are empty predictions in the primary score so coverage cannot inflate accuracy.
     successful = [row for row in rows if row["status"] == "ok"]
     summary = dict(context)
+    per_letter = letter_error_rates(rows, context.get("letter_error_normalization", context["normalization"]))
     summary.update(
         completed_samples=len(rows), successful_samples=len(successful),
         failed_samples=len(rows) - len(successful),
         token_limit_samples=sum(row["hit_token_limit"] for row in rows),
-        metrics=aggregate(rows), successful_only_metrics=aggregate(successful),
+        metrics=aggregate(rows), successful_only_metrics=aggregate(successful), letter_error_rates=per_letter,
         performance=performance_metrics(rows),
     )
     dump_json(output / "run_summary.json", summary)
@@ -95,6 +113,16 @@ def write_reports(output, rows, context):
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
+    with (output / "sentences_by_cer.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["rank", *columns], extrasaction="ignore")
+        writer.writeheader()
+        ranked = sorted(rows, key=lambda row: (row["cer"] is None, row["cer"] if row["cer"] is not None else 0, row.get("sample_id", "")))
+        for rank, row in enumerate(ranked, 1):
+            writer.writerow({**row, "rank": rank})
+    with (output / "letter_error_rates.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=("letter", "appearances", "correct_guesses", "errors", "error_rate", "error_percentage", "predicted_appearances"))
+        writer.writeheader()
+        writer.writerows(per_letter)
     return summary
 
 
@@ -127,12 +155,17 @@ def run(args):
     samples, skipped, split = load_selection(args)
     if args.max_new_tokens < 1:
         raise ValueError("--max-new-tokens must be positive")
+    if args.paddle_model_dir and (args.model != "paddle-arabic" or not args.paddle_model_dir.is_dir()):
+        raise ValueError("--paddle-model-dir requires paddle-arabic and an existing exported model directory")
     if args.dry_run:
         print(f"Model: {spec.name}\nCheckpoint: {spec.checkpoint}\nOutput: {output}\nNo weights loaded.")
         return 0
     config = {"model": asdict(spec), "device": args.device, "dtype": args.dtype,
               "attention": args.attention, "max_new_tokens": args.max_new_tokens,
               "normalization": args.normalization, "dataset": str(args.dataset.resolve()),
+              "image_mode": args.image_mode,
+              "manifest": str(args.manifest.resolve()) if args.manifest else None,
+              "paddle_model_dir": str(args.paddle_model_dir.resolve()) if args.paddle_model_dir else None,
               "implementation_version": __version__}
     if split:
         config["test_manifest"] = {key: split[key] for key in ("path", "sha256")}
@@ -231,7 +264,7 @@ def format_rate(value):
 
 
 def compare(args):
-    paths = sorted(args.results.glob("*/run_summary.json"))
+    paths = sorted(args.results.rglob("run_summary.json"))
     if not paths:
         raise ValueError(f"No */run_summary.json files in {args.results}")
     summaries = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
@@ -241,11 +274,13 @@ def compare(args):
     if len(identities) != 1:
         raise ValueError("Runs used different samples, input contents, or normalization. Compare matching runs only.")
     summaries.sort(key=lambda item: item["metrics"]["cer"] if item["metrics"]["cer"] is not None else float("inf"))
-    lines = ["| Model | Lines | Failed | CER | WER | Char F1 | Word F1 | Exact lines | Token limit |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    lines = ["| Model | Checkpoint | Image mode | Lines | Failed | CER | WER | Char F1 | Word F1 | Exact lines | Token limit |",
+             "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for item in summaries:
         metric = item["metrics"]
-        lines.append(f"| {item['model_name']} | {metric['samples']} | {item['failed_samples']} | "
+        checkpoint = item["config"].get("paddle_model_dir") or item["config"]["model"]["checkpoint"]
+        image_mode = item["config"].get("image_mode", "rgb")
+        lines.append(f"| {item['model_name']} | {checkpoint} | {image_mode} | {metric['samples']} | {item['failed_samples']} | "
                      f"{percent(metric['cer'])} | {percent(metric['wer'])} | {percent(metric['char_f1'])} | "
                      f"{percent(metric['word_f1'])} | {percent(metric['exact_match_rate'])} | "
                      f"{item['token_limit_samples']} |")
@@ -263,6 +298,7 @@ def parser():
         child.add_argument("--dataset", "--input-root", type=Path, default=DEFAULT_DATASET)
         child.add_argument("--test-manifest", type=Path,
                            help="Evaluate only sample_id folders listed in an existing test.jsonl; no training")
+        child.add_argument("--manifest", type=Path, help="Paddle test_list.txt; score adjacent ground-truth files")
         child.add_argument("--start-line", type=int, default=1, help="1-based index after deterministic sorting/filtering")
         child.add_argument("--limit", type=int)
         if command == "validate":
@@ -270,6 +306,8 @@ def parser():
             child.set_defaults(func=validate)
         else:
             child.add_argument("--model", choices=MODELS, required=True)
+            child.add_argument("--paddle-model-dir", type=Path, help="Exported PaddleOCR recognition model directory")
+            child.add_argument("--image-mode", choices=IMAGE_MODES, default="rgb")
             child.add_argument("--output", type=Path)
             child.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:N; Paddle also accepts gpu:N")
             child.add_argument("--dtype", choices=("auto", "float32", "float16", "bfloat16"), default="auto")

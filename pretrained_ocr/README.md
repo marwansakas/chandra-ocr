@@ -1,5 +1,15 @@
 # Pretrained OCR evaluation on ground_truth_lines
 
+For colour/grayscale evaluation, Paddle fine-tuning, and the complete project
+model commands, see `COMMANDS.txt` and `MODEL_RUN_GUIDE.txt` at the repository
+root. Each run now writes `sentences_by_cer.csv` (best to worst) and
+`letter_error_rates.csv` (worst to best). Per-letter error is the fraction of
+reference occurrences deleted or substituted after normalization; inserted
+characters are counted in CER but cannot be assigned to a reference letter.
+The default folds alif wasla along with the other alif variants. Hamza on waw
+and ya is also removed by the existing diacritic normalization; use standard
+normalization if these distinctions should count.
+
 This module adds five independent OCR baselines to `chandra-ocr`. It runs published
 weights **without training or fine-tuning**, then measures their predictions against
 your labels. It does not require access to the models' original training datasets.

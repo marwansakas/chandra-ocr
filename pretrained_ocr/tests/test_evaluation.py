@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from pretrained_ocr.cli import main
 from pretrained_ocr.dataset import check_output_path, read_dataset
-from pretrained_ocr.metrics import aggregate, edit_distance, edit_operations, normalize, score
+from pretrained_ocr.metrics import aggregate, edit_distance, edit_operations, letter_error_rates, normalize, score
 from pretrained_ocr.models.hf_common import Prediction
 
 
@@ -42,6 +43,21 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(normalize("  هٰذا\n كِتاب  "), "هذا كتاب")
         self.assertEqual(normalize("كِتـاب", "arabic-light"), "كتاب")
         self.assertEqual(normalize("أ", "arabic-light"), normalize("ا", "arabic-light"))
+        self.assertEqual(normalize("ٱ", "arabic-light"), "ا")
+        self.assertEqual(edit_operations("a", "ba"), (0, 0, 1))
+        self.assertEqual(score("a", "ba")["char_correct"], 1)
+
+    def test_letter_and_sentence_rankings(self):
+        report = letter_error_rates([{"reference": "ابب", "raw_prediction": "ات"}, {"reference": "ج", "raw_prediction": "ج"}])
+        self.assertEqual([item["letter"] for item in report], ["ب", "ا", "ج"])
+        self.assertEqual(report[0]["error_percentage"], 100)
+        backend = argparse.Namespace(info={}, predict=lambda image: Prediction("كتاب"))
+        with patch("pretrained_ocr.cli.load_backend", return_value=backend):
+            self.assertEqual(self.call(), 0)
+        with (self.output / "sentences_by_cer.csv").open(encoding="utf-8-sig", newline="") as handle:
+            ranked = list(csv.DictReader(handle))
+        self.assertEqual([item["sample_id"] for item in ranked], ["000001", "000002"])
+        self.assertTrue((self.output / "letter_error_rates.csv").is_file())
         self.assertEqual(normalize("Crème naïve", "arabic-light"), "Creme naive")
         self.assertNotEqual(normalize("ة", "arabic-light"), normalize("ه", "arabic-light"))
         totals = aggregate([score("a", ""), score("abcdefghi", "abcdefghi")])

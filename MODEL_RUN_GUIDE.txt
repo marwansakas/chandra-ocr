@@ -1,6 +1,10 @@
 CHANDRA-OCR MODEL RUN GUIDE
 ===========================
 
+For RGB/grayscale experiments, Paddle fine-tuning, held-out testing, and the
+new per-letter and sentence rankings, see COMMANDS.txt. The commands below
+remain the reference for the complete collection of model families.
+
 This is the single command reference for the OCR model families currently exposed
 by the project. It states whether a model starts from published/pretrained weights
 or requires a project-trained checkpoint. Run commands from the repository root.

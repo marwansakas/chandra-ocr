@@ -7,6 +7,7 @@ class Backend:
     def __init__(self, spec, options):
         from paddleocr import TextRecognition
 
+        self.options = options
         device = options.device
         if device == "auto":
             device = "cpu"
@@ -14,11 +15,17 @@ class Backend:
             device = "gpu:0"
         elif device.startswith("cuda:"):
             device = device.replace("cuda:", "gpu:", 1)
-        self.model = TextRecognition(model_name=spec.checkpoint, device=device, enable_mkldnn=False)
-        self.info = {"device": device, "checkpoint": spec.checkpoint, "recognition_only": True}
+        model_dir = getattr(options, "paddle_model_dir", None)
+        source = {"model_dir": str(model_dir.resolve())} if model_dir else {"model_name": spec.checkpoint}
+        self.model = TextRecognition(**source, device=device, enable_mkldnn=False)
+        self.info = {"device": device, "checkpoint": str(model_dir.resolve()) if model_dir else spec.checkpoint, "recognition_only": True}
 
     def predict(self, path):
-        results = list(self.model.predict(input=str(path), batch_size=1))
+        import numpy as np
+        from ..image_processing import load_ocr_image
+        image_mode = getattr(getattr(self, "options", None), "image_mode", "rgb")
+        image = np.asarray(load_ocr_image(path, image_mode))[:, :, ::-1].copy()
+        results = list(self.model.predict(input=image, batch_size=1))
         if len(results) != 1:
             raise RuntimeError(f"Expected one line result; received {len(results)}")
         result = results[0]

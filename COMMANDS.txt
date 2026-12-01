@@ -1,0 +1,84 @@
+OCR EXPERIMENT COMMANDS (Linux / bash)
+======================================
+Run from the chandra-ocr project root. Replace the example paths and use separate
+environments as described in pretrained_ocr/README.md and paddle_training/README.md.
+Update the cluster checkout to this project revision before running these commands.
+
+DATA=/home/sakas/chandra-ocr/thesis/datasets/ground_truth_lines
+SPLIT=thesis/datasets/paddle_split
+GRAY=thesis/datasets/ground_truth_lines_grayscale
+PADDLE_ROOT=/path/to/PaddleOCR
+PRETRAINED=/path/to/arabic_PP-OCRv5_mobile_rec_pretrained
+TRAIN_PY=/path/to/paddle-training-env/bin/python
+PADDLE_PY=.venv-ocr-paddle/bin/python
+HF_PY=.venv-ocr-hf/bin/python
+
+1. PREPARE THE SAME HELD-OUT TEST SET FOR EVERY MODEL
+
+$TRAIN_PY -m pip install -r paddle_training/requirements-paddle-training.txt
+$TRAIN_PY paddle_training/prepare_dataset.py --dataset "$DATA" --output "$SPLIT" --group-key notebook-folder --seed 42
+$TRAIN_PY paddle_training/prepare_grayscale_dataset.py --dataset "$DATA" --output "$GRAY"
+
+Inspect $SPLIT/split.json; use validation for checkpoint selection and test only
+for final evaluation. If your folders do not follow the notebook naming convention,
+replace --group-key notebook-folder with the appropriate writer metadata key.
+Grayscale images preserve folder paths; the same manifest works for both datasets.
+
+2. TRAIN PADDLE ON COLOUR OR GRAYSCALE
+
+$TRAIN_PY paddle_training/train_paddle.py --paddleocr-root "$PADDLE_ROOT" --dataset "$DATA" --splits "$SPLIT" --pretrained-model "$PRETRAINED" --output thesis/models/paddle_rgb --epochs 40 --batch-size 32 --learning-rate 0.0001 --max-text-length 64
+$TRAIN_PY paddle_training/train_paddle.py --paddleocr-root "$PADDLE_ROOT" --dataset "$GRAY" --splits "$SPLIT" --pretrained-model "$PRETRAINED" --output thesis/models/paddle_gray --epochs 40 --batch-size 32 --learning-rate 0.0001 --max-text-length 64
+
+Use identical settings and select each best checkpoint using validation only.
+Export the selected checkpoint using your installed PaddleOCR checkout's export
+procedure (training checkpoints are not directly accepted by TextRecognition).
+Set RGB_EXPORT and GRAY_EXPORT below to the resulting inference model directories.
+GOT-OCR2, GLM-OCR, HunyuanOCR, and LightOnOCR-2 are pretrained inference-only
+integrations here: this workspace has no fine-tuning scripts for them. The project also includes its own trained models; see MODEL_RUN_GUIDE.txt for their commands.
+
+3. TEST ALL FIVE PRETRAINED MODELS, RGB AND GRAYSCALE
+
+# The test manifest selects paths; scoring uses adjacent ground_truth.txt, not
+# the manifest's Paddle visual-order training labels. Both modes use identical lines.
+for MODE in rgb grayscale; do
+  $PADDLE_PY -m pretrained_ocr run --model paddle-arabic --dataset "$DATA" --manifest "$SPLIT/test_list.txt" --device cpu --image-mode "$MODE" --output "thesis/predictions/study/$MODE/paddle-arabic" --resume
+  for MODEL in got-ocr2 glm-ocr hunyuan-ocr lighton-ocr2; do
+    $HF_PY -m pretrained_ocr run --model "$MODEL" --dataset "$DATA" --manifest "$SPLIT/test_list.txt" --device cuda --image-mode "$MODE" --output "thesis/predictions/study/$MODE/$MODEL" --resume
+  done
+done
+$HF_PY -m pretrained_ocr compare --results thesis/predictions/study
+
+4. TEST BOTH FINE-TUNED PADDLE MODELS
+
+RGB_EXPORT=/path/to/exported_rgb_model
+GRAY_EXPORT=/path/to/exported_gray_model
+$PADDLE_PY -m pretrained_ocr run --model paddle-arabic --paddle-model-dir "$RGB_EXPORT" --dataset "$DATA" --manifest "$SPLIT/test_list.txt" --image-mode rgb --device cpu --output thesis/predictions/finetuned/rgb --resume
+$PADDLE_PY -m pretrained_ocr run --model paddle-arabic --paddle-model-dir "$GRAY_EXPORT" --dataset "$DATA" --manifest "$SPLIT/test_list.txt" --image-mode grayscale --device cpu --output thesis/predictions/finetuned/grayscale --resume
+$PADDLE_PY -m pretrained_ocr compare --results thesis/predictions/finetuned
+
+5. OPTIONAL DIFFUSION + PADDLE EXPERIMENT
+
+# Install requirements-diffusion.txt and PaddleOCR into a compatible environment.
+# Use a concrete diffusion model ID and exported recognizer. For grayscale, pass
+# --input "$GRAY" and a different output directory; use the same manifest.
+DIFF_PY=/path/to/diffusion-env/bin/python
+DIFF_MODEL=YOUR_IMAGE_TO_IMAGE_MODEL_ID
+$DIFF_PY paddle_training/diffusion_paddle_infer.py --input "$DATA" --manifest "$SPLIT/test_list.txt" --output thesis/predictions/diffusion_rgb --paddle-model "$RGB_EXPORT" --diffusion-model "$DIFF_MODEL" --selection consensus --variants 3
+$DIFF_PY paddle_training/evaluate_diffusion_predictions.py --predictions thesis/predictions/diffusion_rgb/predictions.csv
+
+6. RESULTS
+
+Each pretrained or fine-tuned run writes run_summary.json (CER, WER, exact-line
+rate, character/word precision, recall and F1, edit counts, failures, token limits,
+and inference speed), scores.csv, letter_error_rates.csv (worst to best), and
+sentences_by_cer.csv (best to worst). Per-line CER can exceed 100%. Ties are
+ordered by sample ID; empty normalized reference CERs appear last. Diffusion scoring
+creates separate original and selected subreports with the same accuracy outputs;
+its existing inference code does not record per-line timing or failure recovery.
+Optional cleaned-report similarity metrics require the separate clean_predictions
+workflow described in pretrained_ocr/README.md.
+
+The default arabic-light scoring ignores diacritics and folds alif variants and
+presentation forms. See the README for the exact policy. Use the same scoring
+mode and test manifest for every comparison. Lower CER is better; inspect letter
+appearance counts because percentages from rare letters can be unreliable.
